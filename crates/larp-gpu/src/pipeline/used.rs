@@ -36,14 +36,14 @@ const FILE: &str = "used-pipelines.txt";
 const MAX: usize = 4096;
 
 /// `LARP_KEEP_USED=1`: off unless asked for.
-fn on() -> bool {
+pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("LARP_KEEP_USED").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// `LARP_KEEP_USED_MAX`: how many keys are kept ([`MAX`] unless it is a
 /// number above 0).
-fn max() -> usize {
+pub(super) fn max() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
         std::env::var("LARP_KEEP_USED_MAX").ok().and_then(|v| v.trim().parse().ok()).filter(|n| *n > 0).unwrap_or(MAX)
@@ -53,7 +53,7 @@ fn max() -> usize {
 /// The `max` most recently used keys of the file's text, the most recent
 /// last: its whole lines of a key's form (a line cut short by a run that
 /// ended while writing is left out), each key at its last line.
-fn recent(text: &str, max: usize) -> Vec<&str> {
+pub(super) fn recent(text: &str, max: usize) -> Vec<&str> {
     let mut seen = HashSet::new();
     let mut keys: Vec<&str> = text
         .lines()
@@ -146,13 +146,14 @@ fn with<T>(dir: impl FnOnce() -> Option<PathBuf>, f: impl FnOnce(&mut Used) -> T
 /// Whether a draw of an earlier run asked for the pipeline with `key`: it
 /// is made at the start and kept.
 pub(crate) fn wanted(key: &str) -> bool {
+    if super::tiny::on() { return super::tiny::wanted(key) }
     on() && with(super::blobs::scoped, |used| used.earlier.contains(key)).unwrap_or(false)
 }
 
 /// A draw asked for the graphics pipeline with `key` for the first time in
 /// this run.
 pub(crate) fn note(key: &str) {
-    if on() {
+    if on() && !super::tiny::on() {
         with(super::blobs::scoped, |used| used.note(key));
     }
 }

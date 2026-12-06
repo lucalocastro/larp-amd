@@ -47,6 +47,8 @@ pub(crate) struct Pending {
     key: String,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
     asked: AtomicU64,
+    /// Highest observed title frame plus one for TinyLFU training.
+    sampled_frame: AtomicU64,
     /// It was made with nothing asking for it and released
     /// ([`Pending::make`]): the title's creation of it queues it no more
     /// ([`queue`]), the first draw or dispatch with it does.
@@ -81,6 +83,7 @@ impl Pending {
             made: OnceLock::new(),
             key,
             asked: AtomicU64::new(u64::MAX),
+            sampled_frame: AtomicU64::new(0),
             warmed: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
@@ -100,6 +103,7 @@ impl Pending {
             made: OnceLock::new(),
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
+            sampled_frame: AtomicU64::new(0),
             warmed: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
@@ -328,10 +332,30 @@ pub(crate) fn waiting() -> u64 {
     WAITING.load(Ordering::Relaxed)
 }
 
+/// Chronologically late queries from another recording thread cannot renew an older frame.
+fn sample_frame(sampled: &AtomicU64, frame: u64) -> bool {
+    let stamp = frame.saturating_add(1);
+    sampled.load(Ordering::Relaxed) < stamp && sampled.fetch_max(stamp, Ordering::Relaxed) < stamp
+}
+
+#[cfg(test)]
+#[test]
+fn tiny_sampling_counts_a_pipeline_once_per_frame() {
+    let sampled = AtomicU64::new(0);
+    assert!(sample_frame(&sampled, 0));
+    assert!(!sample_frame(&sampled, 0));
+    assert!(sample_frame(&sampled, 2));
+    assert!(!sample_frame(&sampled, 1));
+    assert!(!sample_frame(&sampled, 2));
+}
+
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     let frame = crate::frame::current();
+    if super::tiny::on() && !p.computes() && sample_frame(&p.sampled_frame, frame) {
+        super::tiny::note(&p.key);
+    }
     if p.asked.load(Ordering::Relaxed) == u64::MAX
         && p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok()
     {
